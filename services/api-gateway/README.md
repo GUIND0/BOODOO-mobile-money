@@ -13,10 +13,19 @@ Configure fixed HTTP(S) origins with API_GATEWAY_CUSTOMER_BASE_URL (8084), API_G
 | `/v1/customers` and customer profile/KYC paths | Customer Service |
 | `/v1/customers/{id}/pin` and `/pin/verify` | Identity Service |
 | `/v1/wallets` and wallet metadata reads | Wallet Service |
-| `/v1/transfers` and transfer reads/history | Transfer Service |
+| `/v1/transfers`, transfer reads/history and `/v1/transfers/{id}/cancellation` | Transfer Service |
+| `/v1/merchants`, `/v1/merchants/{id}` and `/v1/merchant-payments` | Transfer Service |
 | `/v1/customers/{id}/notifications` and acknowledgement | Notification Service |
 
 Only GET, POST and PATCH public routes are forwarded. Internal ledger, allowance, risk, activation, audit, reconciliation and worker-control paths remain inaccessible through this gateway. Unknown public routes return 404; private paths/methods are denied. GET /actuator/health is public with details hidden; it is liveness, not proof that every dependency is available. The gateway uses explicit bounded Spring MVC forwarding; the unused initial Spring Cloud bootstrap is removed. There is no dynamic route registry, discovery service or datastore.
+
+## Merchant integration
+
+Merchant registration (`POST /v1/merchants`) needs `merchants:write` and a signed operator identity. Merchant lookup (`GET /v1/merchants/{id}`) needs `merchants:read` and a service identity. Payment (`POST /v1/merchant-payments`) needs `payments:write`, a service identity and an `Idempotency-Key`. Tokens must include the gateway and transfer audiences. Transfer Service checks those scopes, actors, tenant ownership, merchant eligibility and payment rules independently.
+
+The payment body contains `merchantId`, `senderWalletId`, integer `amount`, integer `maxFee` and a six-digit string `pin`. The gateway forwards the original bearer token, JSON values and idempotency key unchanged. Follow the returned `/v1/transfers/{id}` Location for payment status. A `202` is not payment confirmation: inspect the transfer status in the body and follow Location. A `422` preserves the rejected authorization; retry an uncertain operation using the original key. The gateway never retries the write automatically.
+
+Merchant suspension/reactivation at `/internal/v1/merchants/{id}/state` remains an internal operator API and is not publicly routed.
 
 ## Request and response boundaries
 
