@@ -87,6 +87,12 @@ class FeatureTests {
             CALLS.incrementAndGet();TARGET.set(target);PATH.set(exchange.getRequestURI().toString());BODY.set(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));TOKEN.set(exchange.getRequestHeaders().getFirst("Authorization"));IF_MATCH.set(exchange.getRequestHeaders().getFirst("If-Match"));TENANT_HEADER.set(exchange.getRequestHeaders().getFirst("X-Integrator-Id"));KEY_HEADER.set(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
             exchange.getResponseHeaders().set("Content-Type","application/json");exchange.getResponseHeaders().set("Set-Cookie","upstream-session=must-not-leak");exchange.getResponseHeaders().set("ETag","\"3\"");exchange.getResponseHeaders().set("Location",MODE.get()==2?"https://must-not-follow.invalid":"/v1/customers/test");exchange.getResponseHeaders().set("Idempotency-Replayed","false");
             if(MODE.get()==3){exchange.sendResponseHeaders(204,-1);exchange.close();return;}
+            if(MODE.get()==4||MODE.get()==5){
+                String transfer="00000000-0000-0000-0000-000000000009";
+                exchange.getResponseHeaders().set("Location","/v1/transfers/"+transfer);
+                byte[] result=PEER_JSON.writeValueAsBytes(Map.of("id",transfer,"status",MODE.get()==4?"POSTING":"REJECTED"));
+                exchange.sendResponseHeaders(MODE.get()==4?202:422,result.length);try(var out=exchange.getResponseBody()){out.write(result);}return;
+            }
             byte[] bytes=(MODE.get()==1?"\""+"x".repeat(70000)+"\"":PEER_JSON.writeValueAsString(Map.of("target",target,"path",exchange.getRequestURI().toString()))).getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(MODE.get()==2?302:200,bytes.length);try(var out=exchange.getResponseBody()){out.write(bytes);}
         });server.start();peers.put(target,server);}return Map.copyOf(peers);}catch(Exception error){throw new IllegalStateException(error);}}
@@ -125,6 +131,41 @@ class FeatureTests {
             assertThat(response.statusCode()).isEqualTo(origin.equals("https://integrator.example")?200:403);if(response.statusCode()==200){assertThat(response.headers().firstValue("Access-Control-Allow-Origin")).contains(origin);assertThat(response.headers().firstValue("Access-Control-Allow-Credentials")).isEmpty();}
         }
         assertThat(CALLS.get()).isZero();
+    }
+
+    @Test void routesMerchantRegistrationAndLookupWithOriginalSignedCaller()throws Exception{
+        String merchant="00000000-0000-0000-0000-000000000007";
+        String operator=auth("partner-a","merchants:write","merchant-operator","operator");
+        String body=PEER_JSON.writeValueAsString(Map.of("id",merchant,"walletId","00000000-0000-0000-0000-000000000008","code","SHOP_001"));
+        assertThat(post("/v1/merchants",body,null,operator).statusCode()).isEqualTo(200);
+        assertThat(TARGET.get()).isEqualTo("transfer");assertThat(PATH.get()).isEqualTo("/v1/merchants");
+        assertThat(TOKEN.get()).isEqualTo("Bearer "+operator);assertThat(PEER_JSON.readTree(BODY.get())).isEqualTo(PEER_JSON.readTree(body));assertThat(TENANT_HEADER.get()).isNull();
+        String reader=auth("partner-a","merchants:read","integration-service","service");
+        assertThat(get("/v1/merchants/"+merchant,reader).statusCode()).isEqualTo(200);
+        assertThat(TARGET.get()).isEqualTo("transfer");assertThat(PATH.get()).isEqualTo("/v1/merchants/"+merchant);assertThat(TOKEN.get()).isEqualTo("Bearer "+reader);
+    }
+    @Test void merchantPaymentsPreservePinIntentAndUncertainOrRejectedOutcomes()throws Exception{
+        String body=PEER_JSON.writeValueAsString(Map.of("merchantId","00000000-0000-0000-0000-000000000007","senderWalletId","00000000-0000-0000-0000-000000000008","amount",100,"maxFee",10,"pin","012345"));
+        String caller=auth("partner-a","payments:write","integration-service","service");
+        MODE.set(4);var pending=post("/v1/merchant-payments",body,"merchant-payment-001",caller);
+        assertThat(pending.statusCode()).isEqualTo(202);assertThat(PEER_JSON.readTree(pending.body()).get("status").asString()).isEqualTo("POSTING");
+        assertThat(pending.headers().firstValue("Location")).contains("/v1/transfers/00000000-0000-0000-0000-000000000009");
+        assertThat(pending.headers().firstValue("Set-Cookie")).isEmpty();assertThat(pending.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(TARGET.get()).isEqualTo("transfer");assertThat(PATH.get()).isEqualTo("/v1/merchant-payments");assertThat(TOKEN.get()).isEqualTo("Bearer "+caller);
+        assertThat(KEY_HEADER.get()).isEqualTo("merchant-payment-001");assertThat(TENANT_HEADER.get()).isNull();
+        assertThat(PEER_JSON.readTree(BODY.get())).isEqualTo(PEER_JSON.readTree(body));assertThat(PEER_JSON.readTree(BODY.get()).get("pin").asString()).isEqualTo("012345");
+        MODE.set(5);var rejected=post("/v1/merchant-payments",body,"merchant-payment-001",caller);
+        assertThat(rejected.statusCode()).isEqualTo(422);assertThat(PEER_JSON.readTree(rejected.body()).get("status").asString()).isEqualTo("REJECTED");
+        assertThat(CALLS.get()).isEqualTo(2);
+    }
+    @Test void transferCancellationStaysPublicAndMerchantControlsStayPrivate()throws Exception{
+        String id="00000000-0000-0000-0000-000000000009",caller=auth("partner-a","transfers:cancel merchants:control","integration-service","service");
+        assertThat(post("/v1/transfers/"+id+"/cancellation","",null,caller).statusCode()).isEqualTo(200);assertThat(TARGET.get()).isEqualTo("transfer");
+        int before=CALLS.get();
+        for(String path:List.of("/v1/merchants/"+id+"/state","/v1/merchant-payments/"+id,"/v1/merchants-extra"))assertThat(post(path,"{}",null,caller).statusCode()).isEqualTo(404);
+        assertThat(post("/internal/v1/merchants/"+id+"/state","{}",null,caller).statusCode()).isEqualTo(403);
+        assertThat(post("/v1/merchant-payments","{}","anonymous",null).statusCode()).isEqualTo(401);
+        assertThat(CALLS.get()).isEqualTo(before);
     }
 
 }

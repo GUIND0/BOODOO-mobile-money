@@ -1133,6 +1133,273 @@ paths:
           description: Acknowledged notification
         '404':
           description: Unknown or foreign customer/notification combination
+  /v1/merchants:
+    post:
+      operationId: registerMerchant
+      summary: Register a merchant linked to an eligible wallet
+      description: Requires merchants:write. Signed operator; immutable eligible wallet binding.
+      security:
+      - gatewayBearer: []
+      parameters: []
+      responses:
+        '201':
+          description: Merchant registered; immutable tenant-owned wallet binding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_Merchant'
+        '400':
+          description: Invalid request
+        '401':
+          description: Invalid authentication
+        '403':
+          description: Missing scope or signed actor authority
+        '404':
+          description: Unknown or foreign resource
+        '409':
+          description: State, identity or idempotency conflict
+        '503':
+          description: Unknown/dependency outcome; retry the same identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - id
+              - walletId
+              - code
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                walletId:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                  pattern: ^[A-Z][A-Z0-9_-]{0,63}$
+  /v1/merchants/{id}:
+    get:
+      operationId: readMerchant
+      summary: Read merchant identity and current state
+      description: 'Requires merchants:read. '
+      security:
+      - gatewayBearer: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Tenant-owned merchant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_Merchant'
+        '400':
+          description: Invalid request
+        '401':
+          description: Invalid authentication
+        '403':
+          description: Missing scope or signed actor authority
+        '404':
+          description: Unknown or foreign resource
+        '409':
+          description: State, identity or idempotency conflict
+        '503':
+          description: Unknown/dependency outcome; retry the same identifier
+  /v1/merchant-payments:
+    post:
+      operationId: createMerchantPayment
+      summary: Pay a registered merchant using the durable transfer workflow
+      description: Requires payments:write. Service caller; uses durable transfer workflow. 202 remains pending;
+        422 is a pre-posting rejection.
+      security:
+      - gatewayBearer: []
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+      responses:
+        '201':
+          description: Payment completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_TransferView'
+          headers:
+            Location:
+              description: Relative transfer status URL, /v1/transfers/{id}
+              schema:
+                type: string
+            Idempotency-Replayed:
+              schema:
+                type: boolean
+        '400':
+          description: Invalid request
+        '401':
+          description: Invalid authentication
+        '403':
+          description: Missing scope or signed actor authority
+        '404':
+          description: Unknown or foreign resource
+        '409':
+          description: State, identity or idempotency conflict
+        '503':
+          description: Unknown/dependency outcome; retry the same identifier
+        '202':
+          description: Transfer view; inspect status and follow Location. No automatic retry is performed by the
+            gateway.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_TransferView'
+          headers:
+            Location:
+              description: Relative transfer status URL, /v1/transfers/{id}
+              schema:
+                type: string
+            Idempotency-Replayed:
+              schema:
+                type: boolean
+        '422':
+          description: Transfer authorization rejected before posting
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_TransferView'
+          headers:
+            Location:
+              description: Relative transfer status URL, /v1/transfers/{id}
+              schema:
+                type: string
+            Idempotency-Replayed:
+              schema:
+                type: boolean
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - merchantId
+              - senderWalletId
+              - amount
+              - maxFee
+              - pin
+              properties:
+                merchantId:
+                  type: string
+                  format: uuid
+                senderWalletId:
+                  type: string
+                  format: uuid
+                amount:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                maxFee:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                pin:
+                  type: string
+                  pattern: ^[0-9]{6}$
+  /v1/transfers/{id}/cancellation:
+    post:
+      operationId: cancelTransfer
+      summary: Request cancellation of an owned transfer
+      description: Requires transfers:cancel. Original service caller. 200 CANCELLED requires both durable ledger
+        and allowance barriers. 202 remains uncertain; 201 means a posted transfer was reconciled instead.
+      security:
+      - gatewayBearer: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Cancellation confirmed by ledger and allowance barriers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_TransferView'
+          headers:
+            Location:
+              description: Relative transfer status URL, /v1/transfers/{id}
+              schema:
+                type: string
+            Idempotency-Replayed:
+              schema:
+                type: boolean
+        '400':
+          description: Invalid request
+        '401':
+          description: Invalid authentication
+        '403':
+          description: Missing scope or signed actor authority
+        '404':
+          description: Unknown or foreign resource
+        '409':
+          description: State, identity or idempotency conflict
+        '503':
+          description: Unknown/dependency outcome; retry the same identifier
+        '201':
+          description: An existing posting was reconciled and completed instead of cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_TransferView'
+          headers:
+            Location:
+              description: Relative transfer status URL, /v1/transfers/{id}
+              schema:
+                type: string
+            Idempotency-Replayed:
+              schema:
+                type: boolean
+        '202':
+          description: Outcome remains pending; retry or read the transfer status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_TransferView'
+          headers:
+            Location:
+              description: Relative transfer status URL, /v1/transfers/{id}
+              schema:
+                type: string
+            Idempotency-Replayed:
+              schema:
+                type: boolean
+        '422':
+          description: The original transfer was already rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/transfer_TransferView'
+          headers:
+            Location:
+              description: Relative transfer status URL, /v1/transfers/{id}
+              schema:
+                type: string
+            Idempotency-Replayed:
+              schema:
+                type: boolean
 components:
   schemas:
     customer_CreateCustomer:
@@ -1569,6 +1836,100 @@ components:
           type: string
         code:
           type: string
+    transfer_Merchant:
+      type: object
+      required:
+      - id
+      - walletId
+      - code
+      - state
+      - version
+      properties:
+        id:
+          type: string
+          format: uuid
+        walletId:
+          type: string
+          format: uuid
+        code:
+          type: string
+        state:
+          type: string
+          enum:
+          - ACTIVE
+          - SUSPENDED
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+    transfer_TransferView:
+      type: object
+      required:
+      - id
+      - senderWalletId
+      - recipientWalletId
+      - amount
+      - maxFee
+      - currency
+      - status
+      - createdAt
+      - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        senderWalletId:
+          type: string
+          format: uuid
+        recipientWalletId:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        maxFee:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          enum:
+          - XOF
+        fee:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        status:
+          type: string
+          enum:
+          - CREATED
+          - AUTHORIZED
+          - RESERVING
+          - RESERVED
+          - POSTING
+          - POSTED
+          - COMPLETED
+          - REJECTED
+          - CANCELLING
+          - CANCELLED
+        journalId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        lastCode:
+          type:
+          - string
+          - 'null'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
   securitySchemes:
     gatewayBearer:
       scheme: bearer
